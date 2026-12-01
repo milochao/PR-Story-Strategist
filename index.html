@@ -307,6 +307,7 @@
       <div class="btns">
         <button class="btn btn-back" onclick="goPhase(1)">← Back</button>
         <button class="btn btn-next" id="generate-btn">Generate Strategy →</button>
+        <div id="generate-error" class="error" role="alert" aria-live="polite" hidden></div>
       </div>
       <div class="footer"><img class="footer-logo" src="" alt="" /></div>
     </div>
@@ -316,7 +317,7 @@
       <div id="strategy-content"></div>
       <div class="btns">
         <button class="btn btn-back" onclick="goPhase(2)">← Revise</button>
-        <button class="btn btn-next" onclick="startResearch()">Research Landscape →</button>
+        <button class="btn btn-next" id="research-next-btn" onclick="startResearch()" disabled>Research Landscape →</button>
       </div>
       <div class="footer"><img class="footer-logo" src="" alt="" /></div>
     </div>
@@ -379,29 +380,34 @@
       document.querySelectorAll('.footer-logo').forEach(function(img) { img.src = LOGO_DATA; });
     });
     
-    var OPENROUTER_API_KEY = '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';
-    var MODEL_STRATEGY = 'anthropic/claude-sonnet-4';  // Best for structured JSON and creative writing
-    var MODEL_RESEARCH = 'perplexity/sonar-pro';       // Built for web search
+    // Keep the provider credential in the Cloudflare Worker, never in this public page.
+    var PITCH_API_URL = 'https://pr-pitch-proxy.milochao.workers.dev';
+    var MODEL_STRATEGY = 'anthropic/claude-sonnet-4';
+    var MODEL_RESEARCH = 'perplexity/sonar-pro';
     
     function callLLM(prompt, maxTokens, useResearchModel) {
       var model = useResearchModel ? MODEL_RESEARCH : MODEL_STRATEGY;
-      
-      return fetch('https://openrouter.ai/api/v1/chat/completions', {
+      return fetch(PITCH_API_URL, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer ' + OPENROUTER_API_KEY,
-          'HTTP-Referer': window.location.href,
-          'X-Title': 'PR Pitch Planner'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: model,
           max_tokens: maxTokens,
           messages: [{ role: 'user', content: prompt }]
         })
-      }).then(function(res) { return res.json(); }).then(function(data) {
-        if (data.error) throw new Error(data.error.message || 'API error');
-        return data.choices[0].message.content;
+      }).then(function(res) {
+        return res.json().catch(function() { return {}; }).then(function(data) {
+          if (!res.ok || data.error) {
+            var detail = data.error && (data.error.message || data.error);
+            throw new Error(detail || ('Strategy service returned HTTP ' + res.status));
+          }
+          var content = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+          if (!content) throw new Error('The strategy service returned no usable content. Please try again.');
+          return content;
+        });
+      }).catch(function(err) {
+        if (err instanceof TypeError) throw new Error('The strategy service could not be reached. Please try again in a moment.');
+        throw err;
       });
     }
     
@@ -516,6 +522,12 @@
     }
     
     function generate() {
+      var errorBox = document.getElementById('generate-error');
+      errorBox.hidden = true;
+      errorBox.textContent = '';
+      var researchButton = document.getElementById('research-next-btn');
+      if (researchButton) researchButton.disabled = true;
+      strategyData = null;
       config.story = document.getElementById('story-input').value.trim();
       if (!config.story) { alert('Enter story.'); return; }
       
@@ -531,12 +543,16 @@
         strategyData = JSON.parse(text);
         selectedTargets = [];
         renderStrategy();
+        if (researchButton) researchButton.disabled = false;
         goPhase(3);
       })
       .catch(function(err) {
-        document.getElementById('strategy-content').innerHTML = '<div class="error">' + err.message + '</div>';
+        var message = err && err.message ? err.message : 'Unexpected service error.';
+        errorBox.textContent = 'We couldn’t generate the strategy. ' + message + ' Use Revise to return to your story and retry.';
+        errorBox.hidden = false;
         strategyData = { error: true };
-        goPhase(3);
+        goPhase(2);
+        errorBox.focus();
       });
     }
     
@@ -701,6 +717,7 @@
     }
     
     function startResearch() {
+      if (!strategyData || strategyData.error) return;
       if (!strategyData || !strategyData.searchTerms) { goPhase(4); return; }
       
       document.querySelectorAll('.phase').forEach(function(p) { p.classList.remove('active'); });
